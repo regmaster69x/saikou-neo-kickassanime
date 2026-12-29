@@ -47,22 +47,24 @@ class KickAssAnimeSource : SourceExtension {
     }
 
     override suspend fun servers(episode: Episode): List<Server> {
-        val slug = findSlug(episode) ?: return emptyList()
-        val lang = pickLanguage(slug)
-        val found = findEpisode(slug, lang, episode.number) ?: return emptyList()
-        val list = fetchServers(slug, found)
-        if (list.isEmpty()) return emptyList()
-        val edition = if (lang.equals("en-US", ignoreCase = true)) Edition.Dub else Edition.Sub
-        val runtime = found.durationMs?.takeIf { it > 0 }?.milliseconds
-        return list.map { s ->
-            Server(
-                id = listOf(s.name, s.src).joinToString(SEP),
-                name = s.name,
-                edition = edition,
-                runtime = runtime,
-                qualities = emptyList(),
-            )
+        for (slug in findSlugs(episode)) {
+            val lang = pickLanguage(slug)
+            val found = findEpisode(slug, lang, episode.number) ?: continue
+            val list = fetchServers(slug, found)
+            if (list.isEmpty()) continue
+            val edition = if (lang.equals("en-US", ignoreCase = true)) Edition.Dub else Edition.Sub
+            val runtime = found.durationMs?.takeIf { it > 0 }?.milliseconds
+            return list.map { s ->
+                Server(
+                    id = listOf(s.name, s.src).joinToString(SEP),
+                    name = s.name,
+                    edition = edition,
+                    runtime = runtime,
+                    qualities = emptyList(),
+                )
+            }
         }
+        return emptyList()
     }
 
     override suspend fun stream(server: Server): Stream {
@@ -102,10 +104,10 @@ class KickAssAnimeSource : SourceExtension {
 
     // ============================== Search ==============================
 
-    private suspend fun findSlug(episode: Episode): String? {
+    private suspend fun findSlugs(episode: Episode): List<String> {
         val titles = episode.anime.titles
         val targets = TitleMatcher.targets(titles.romaji, titles.english, titles.native, titles.synonyms)
-        if (targets.isEmpty()) return null
+        if (targets.isEmpty()) return emptyList()
         val queries = TitleMatcher.queries(titles.romaji, titles.english, titles.synonyms)
         val candidates = LinkedHashMap<String, List<String>>()
         for (query in queries) {
@@ -118,22 +120,13 @@ class KickAssAnimeSource : SourceExtension {
             }
             if (candidates.values.any { TitleMatcher.best(it, targets) >= 100 }) break
         }
-        if (candidates.isEmpty()) return null
-        val scored =
-            candidates.entries
-                .map { Triple(it.key, TitleMatcher.best(it.value, targets), it.value) }
-                .sortedByDescending { it.second }
-        val top = scored.first()
-        if (top.second < MIN_SCORE) return null
-        val tied = scored.filter { it.second == top.second }
-        if (tied.size == 1) return top.first
-        val year = episode.anime.year
-        if (year != null) {
-            for (candidate in tied) {
-                if (showYear(candidate.first) == year) return candidate.first
-            }
-        }
-        return top.first
+        if (candidates.isEmpty()) return emptyList()
+        return candidates.entries
+            .map { Triple(it.key, TitleMatcher.best(it.value, targets), it.value) }
+            .filter { it.second >= MIN_SCORE }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(MAX_CANDIDATES)
     }
 
     private suspend fun search(query: String): List<JsonObject> {
@@ -160,13 +153,6 @@ class KickAssAnimeSource : SourceExtension {
         failOnError(res)
         val root = parseJson(res.body) as? JsonObject ?: return emptyList()
         return (root["result"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-    }
-
-    private suspend fun showYear(slug: String): Int? {
-        val res = get("$BASE/api/show/$slug")
-        if (res.status !in 200..299) return null
-        val root = parseJson(res.body) as? JsonObject ?: return null
-        return root.string("year")?.toIntOrNull()
     }
 
     // ============================== Episodes ==============================
@@ -391,6 +377,7 @@ class KickAssAnimeSource : SourceExtension {
         const val PREFERRED_SERVER = "VidStreaming"
         const val DEFAULT_HEIGHT = 1080
         const val MIN_SCORE = 50
+        const val MAX_CANDIDATES = 5
 
         val RESOLUTION = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
         val NAME_HEIGHT = Regex("NAME=\"(\\d+)p?\"", RegexOption.IGNORE_CASE)
