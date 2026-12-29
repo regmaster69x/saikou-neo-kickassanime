@@ -333,8 +333,7 @@ class KickAssAnimeSource : SourceExtension {
         link: String,
     ): String {
         var l = link.trim()
-        if (l.startsWith("https:////")) l = "https://" + l.removePrefix("https:////")
-        if (l.startsWith("http:////")) l = "http://" + l.removePrefix("http:////")
+        SCHEME_SLASHES.find(l)?.let { m -> l = "${m.groupValues[1]}://" + l.substring(m.range.last + 1) }
         if (l.startsWith("//")) l = "https:$l"
         return try {
             val uri = URI(l)
@@ -397,5 +396,6 @@ class KickAssAnimeSource : SourceExtension {
         val NAME_HEIGHT = Regex("NAME=\"(\\d+)p?\"", RegexOption.IGNORE_CASE)
         val BANDWIDTH = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
         val MPD_HEIGHT = Regex("<Representation[^>]*?\\bheight=\"(\\d+)\"")
+        val SCHEME_SLASHES = Regex("^(https?):/{2,}")
     }
 }
