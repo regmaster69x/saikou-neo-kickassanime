@@ -1,5 +1,6 @@
 package anime.sources.kickassanime
 
+import ani.saikou.neo.extension.api.AudioTrack
 import ani.saikou.neo.extension.api.Edition
 import ani.saikou.neo.extension.api.Episode
 import ani.saikou.neo.extension.api.HostMethod
@@ -104,7 +105,8 @@ class KickAssAnimeSource : SourceExtension {
         val list = qualities.ifEmpty {
             listOf(Quality(height = DEFAULT_HEIGHT, url = manifestUrl, format = StreamFormat.Hls))
         }
-        return Stream(qualities = list, subtitles = subtitles, headers = videoHeaders)
+        val audioTracks = parseAudioTracks(master.body, manifestUrl)
+        return Stream(qualities = list, audioTracks = audioTracks, subtitles = subtitles, headers = videoHeaders)
     }
 
     // ============================== Search ==============================
@@ -331,6 +333,46 @@ class KickAssAnimeSource : SourceExtension {
             .sortedByDescending { it.height }
     }
 
+    /** The separate audio renditions (EXT-X-MEDIA, TYPE=AUDIO) of a master playlist: the default one first. */
+    private fun parseAudioTracks(
+        text: String,
+        masterUrl: String,
+    ): List<AudioTrack> {
+        val tracks = LinkedHashMap<String, AudioTrack>()
+        val defaults = mutableSetOf<String>()
+        for (line in text.lines()) {
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("#EXT-X-MEDIA:", ignoreCase = true)) continue
+            if (!trimmed.contains("TYPE=AUDIO", ignoreCase = true)) continue
+            val attrs = ATTR.findAll(trimmed).associate { it.groupValues[1] to it.groupValues[2].trim('"') }
+            val uri = attrs["URI"] ?: continue
+            val name = attrs["NAME"] ?: continue
+            val lang = attrs["LANGUAGE"]
+            val isDefault = trimmed.contains("DEFAULT=YES", ignoreCase = true)
+            val key = name.lowercase()
+            if (key in tracks) {
+                if (isDefault) defaults.add(key)
+                continue
+            }
+            tracks[key] =
+                AudioTrack(
+                    url = resolveLink(masterUrl, uri),
+                    language = lang,
+                    label = name,
+                )
+            if (isDefault) defaults.add(key)
+        }
+        if (tracks.isEmpty()) return emptyList()
+        return tracks.values.sortedWith(
+            compareBy<AudioTrack>(
+                { if ((it.label ?: "").lowercase() in defaults) 0 else 1 },
+                { if ((it.language ?: "").equals("jpn", true) || (it.label ?: "").contains("japan", true)) 0 else 1 },
+                { if ((it.language ?: "").equals("eng", true) || (it.label ?: "").contains("english", true)) 0 else 1 },
+                { (it.label ?: "").lowercase() },
+            ),
+        )
+    }
+
     private fun maxHeightFromMpd(text: String): Int? =
         MPD_HEIGHT.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull()
 
@@ -410,5 +452,6 @@ class KickAssAnimeSource : SourceExtension {
         val MPD_HEIGHT = Regex("<Representation[^>]*?\\bheight=\"(\\d+)\"")
         val SCHEME_SLASHES = Regex("^(https?):/{2,}")
         val VARIANT = Regex("""\(([^()]+)\)\s*$""")
+        val ATTR = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
     }
 }
