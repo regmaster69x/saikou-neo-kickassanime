@@ -47,24 +47,29 @@ class KickAssAnimeSource : SourceExtension {
     }
 
     override suspend fun servers(episode: Episode): List<Server> {
-        for (slug in findSlugs(episode)) {
-            val lang = pickLanguage(slug)
-            val found = findEpisode(slug, lang, episode.number) ?: continue
-            val list = fetchServers(slug, found)
-            if (list.isEmpty()) continue
-            val edition = if (lang.equals("en-US", ignoreCase = true)) Edition.Dub else Edition.Sub
-            val runtime = found.durationMs?.takeIf { it > 0 }?.milliseconds
-            return list.map { s ->
-                Server(
-                    id = listOf(s.name, s.src).joinToString(SEP),
-                    name = s.name,
-                    edition = edition,
-                    runtime = runtime,
-                    qualities = emptyList(),
-                )
+        val result = mutableListOf<Server>()
+        for (candidate in findCandidates(episode)) {
+            for (lang in languages(candidate.slug)) {
+                val found = findEpisode(candidate.slug, lang, episode.number) ?: continue
+                val list = fetchServers(candidate.slug, found)
+                if (list.isEmpty()) continue
+                val edition = if (lang.equals("en-US", ignoreCase = true)) Edition.Dub else Edition.Sub
+                val runtime = found.durationMs?.takeIf { it > 0 }?.milliseconds
+                for (s in list) {
+                    val name = if (candidate.variant.isNullOrBlank()) s.name else "${s.name} (${candidate.variant})"
+                    result.add(
+                        Server(
+                            id = listOf(s.name, s.src).joinToString(SEP),
+                            name = name,
+                            edition = edition,
+                            runtime = runtime,
+                            qualities = emptyList(),
+                        ),
+                    )
+                }
             }
         }
-        return emptyList()
+        return result.distinctBy { it.name to it.edition }
     }
 
     override suspend fun stream(server: Server): Stream {
@@ -104,7 +109,9 @@ class KickAssAnimeSource : SourceExtension {
 
     // ============================== Search ==============================
 
-    private suspend fun findSlugs(episode: Episode): List<String> {
+    private data class Candidate(val slug: String, val variant: String?)
+
+    private suspend fun findCandidates(episode: Episode): List<Candidate> {
         val titles = episode.anime.titles
         val targets = TitleMatcher.targets(titles.romaji, titles.english, titles.native, titles.synonyms)
         if (targets.isEmpty()) return emptyList()
@@ -124,10 +131,26 @@ class KickAssAnimeSource : SourceExtension {
         return candidates.entries
             .map { Triple(it.key, TitleMatcher.best(it.value, targets), it.value) }
             .filter { it.second >= MIN_SCORE }
-            .sortedByDescending { it.second }
-            .map { it.first }
+            .sortedWith(compareBy<Triple<String, Int, List<String>>> { variantRank(variantOf(it.third)) }.thenByDescending { it.second })
+            .map { Candidate(it.first, variantOf(it.third)) }
             .take(MAX_CANDIDATES)
     }
+
+    /** The trailing "(Uncensored)" style suffix of a search result's title, when it has one. */
+    private fun variantOf(names: List<String>): String? {
+        for (name in names) {
+            VARIANT.find(name)?.let { return it.groupValues[1].trim() }
+        }
+        return null
+    }
+
+    private fun variantRank(variant: String?): Int =
+        when {
+            variant == null -> 1
+            variant.contains("uncensored", ignoreCase = true) -> 0
+            variant.contains("censored", ignoreCase = true) -> 2
+            else -> 1
+        }
 
     private suspend fun search(query: String): List<JsonObject> {
         val body = buildJsonObject {
@@ -157,15 +180,17 @@ class KickAssAnimeSource : SourceExtension {
 
     // ============================== Episodes ==============================
 
-    private suspend fun pickLanguage(slug: String): String {
+    /** The audio languages to offer: Japanese (subtitled) first, then English (dub), else whatever the site has. */
+    private suspend fun languages(slug: String): List<String> {
         val res = get("$BASE/api/show/$slug/language")
-        if (res.status !in 200..299) return PREFERRED_LANG
-        val root = parseJson(res.body) as? JsonObject ?: return PREFERRED_LANG
+        if (res.status !in 200..299) return listOf(PREFERRED_LANG)
+        val root = parseJson(res.body) as? JsonObject ?: return listOf(PREFERRED_LANG)
         val langs = (root["result"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-        return langs.firstOrNull { it.equals("ja-JP", ignoreCase = true) }
-            ?: langs.firstOrNull { it.equals("en-US", ignoreCase = true) }
-            ?: langs.firstOrNull()
-            ?: PREFERRED_LANG
+        val out = mutableListOf<String>()
+        if (langs.any { it.equals("ja-JP", ignoreCase = true) }) out.add("ja-JP")
+        if (langs.any { it.equals("en-US", ignoreCase = true) }) out.add("en-US")
+        if (out.isEmpty()) langs.firstOrNull()?.let { out.add(it) }
+        return out
     }
 
     private suspend fun findEpisode(
@@ -384,5 +409,6 @@ class KickAssAnimeSource : SourceExtension {
         val BANDWIDTH = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
         val MPD_HEIGHT = Regex("<Representation[^>]*?\\bheight=\"(\\d+)\"")
         val SCHEME_SLASHES = Regex("^(https?):/{2,}")
+        val VARIANT = Regex("""\(([^()]+)\)\s*$""")
     }
 }

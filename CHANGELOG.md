@@ -2,6 +2,10 @@
 
 What's new in each version, newest first.
 
+## 1.0.3
+
+- Every variant of a show is listed: censored and uncensored entries, and both subtitled (Japanese audio) and dubbed (English audio) servers, each named with its variant.
+
 ## 1.0.2
 
 - When the search finds several entries (for example a show and its PV), the source now tries them in order until one has the episode.
